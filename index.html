@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ADS-B 訊息解碼器 ADS-B Decoder</title>
+<style>
+:root{--bg:#0a0f1c;--panel:#121a2e;--panel2:#0e1628;--ink:#e9eefc;--mut:#9aa9cc;--acc:#ffb454;--acc2:#4cc9f0;--bad:#ff6b6b;--ok:#51e6a8;--line:#26365a}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC",sans-serif;background:radial-gradient(1000px 500px at 85% -10%,#27356b,transparent),var(--bg);color:var(--ink);line-height:1.55}
+header{padding:22px 16px 6px;max-width:1180px;margin:auto}h1{margin:0;font-size:clamp(24px,4.5vw,38px)}h1 .en{color:var(--acc);font-size:.62em;display:block;letter-spacing:.08em}
+.sub{color:var(--mut);max-width:880px}.wrap{max-width:1180px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+@media(min-width:920px){.wrap{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+.card{background:linear-gradient(180deg,var(--panel),var(--panel2));border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 10px 30px #0006}
+h2{margin:0 0 10px;font-size:18px}label{display:block;font-size:13px;color:var(--mut);margin:10px 0 2px}
+textarea{width:100%;min-height:150px;padding:11px;border-radius:11px;border:1px solid var(--line);background:#080f20;color:var(--acc2);font-family:ui-monospace,Consolas,monospace;font-size:14px;word-break:break-all}
+input[type=number]{width:100%;padding:9px;border-radius:9px;border:1px solid var(--line);background:#080f20;color:var(--ink)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{cursor:pointer;border:1px solid var(--line);background:#182747;color:var(--ink);padding:8px 12px;border-radius:999px}
+button:hover,button.primary{background:var(--acc);color:#201304;border-color:var(--acc);font-weight:700}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}th,td{padding:7px 8px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
+.mono{font-family:ui-monospace,Consolas,monospace;word-break:break-all}
+.ok{color:var(--ok);font-weight:700}.bad{color:var(--bad);font-weight:700}.note{color:var(--mut);font-size:13px}
+canvas{width:100%;height:auto;display:block;background:#081020;border:1px solid var(--line);border-radius:12px}
+.big{font-size:20px;font-weight:800}.bits{font-family:ui-monospace,monospace;font-size:12px;word-break:break-all;color:var(--mut)}
+.bits b{color:var(--acc)}footer{max-width:1180px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+<h1>ADS-B 訊息解碼器<span class="en">ADS-B DECODER · MODE S 112-BIT · CRC + CPR</span></h1>
+<p class="sub">貼上 112-bit Mode S / ADS-B 十六進位訊息（每行一則，支援 dump1090 的 <span class="mono">*…;</span> 格式），即時驗證 24-bit CRC、解碼呼號／高度／速度，並以 even/odd CPR 幀配對解出經緯度。</p>
+</header>
+<main class="wrap">
+<section class="card">
+<h2>輸入訊息</h2>
+<textarea id="input" spellcheck="false" aria-label="ADS-B hex 訊息"></textarea>
+<div class="two">
+<div><label>參考緯度（單幀 CPR 用）</label><input type="number" id="refLat" step="0.0001" value="52.0"></div>
+<div><label>參考經度（單幀 CPR 用）</label><input type="number" id="refLon" step="0.0001" value="4.0"></div>
+</div>
+<div class="row">
+<button class="primary" id="btnDecode">解碼</button>
+<button id="btnSamplePair">範例：位置 even/odd 配對</button>
+<button id="btnSampleAll">範例：全部</button>
+<button id="btnClear">清除</button>
+</div>
+<p class="note">範例為公開教材（<i>The 1090 Megahertz Riddle</i>）的已知訊息：even/odd 配對應解出約 52.2572°N、3.9194°E、高度 38,000 ft；呼號範例為 KLM1023。</p>
+<h2 style="margin-top:16px">位元結構（第一則）</h2>
+<p class="bits" id="bits"></p>
+<p class="note">DF(5) · CA(3) · ICAO(24) · ME(56) · PI/CRC(24)。CRC 生成多項式 G(x)=x²⁴+x²³+…+x¹⁰+x³+1（0x1FFF409）；DF17/18 的 PI 為純 CRC，整則除法餘數應為 0。</p>
+</section>
+<section class="card">
+<h2>位置圖（經緯度格網，非地圖）</h2>
+<canvas id="chart" width="760" height="480" aria-label="解碼位置圖"></canvas>
+<p class="big" id="posSummary">—</p>
+<p class="note" id="posDetail"></p>
+</section>
+<section class="card wide">
+<h2>解碼結果</h2>
+<div style="overflow-x:auto"><table><thead><tr><th>#</th><th>訊息</th><th>DF / ICAO / TC</th><th>CRC</th><th>內容</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+</main>
+<footer><p>免責聲明：本網站為非營利教育用途，教學用途非官方航行資料；解碼結果不得用於實際航行、航管或安全判定。請勿貼上含個人資料的內容。Disclaimer: non-profit educational use only; not for navigation.</p></footer>
+<script>
+"use strict";
+var CRC_POLY=0x1FFF409; /* x^24+...+1, 25 bits */
+var SAMPLES={
+ even:"8D40621D58C382D690C8AC2863A7",
+ odd:"8D40621D58C386435CC412692AD6",
+ callsign:"8D4840D6202CC371C32CE0576098",
+ velocity:"8D485020994409940838175B284F"
+};
+function hexToBits(hex){
+ hex=String(hex).trim().toUpperCase().replace(/^\*/,"").replace(/;$/,"").replace(/\s+/g,"");
+ if(!/^[0-9A-F]+$/.test(hex))throw new Error("非十六進位字元");
+ var bits=[];for(var i=0;i<hex.length;i++){var n=parseInt(hex[i],16);
+  bits.push((n>>3)&1,(n>>2)&1,(n>>1)&1,n&1);}
+ return {hex:hex,bits:bits};
+}
+function bitsToInt(bits,start,len){var v=0;for(var i=0;i<len;i++)v=v*2+bits[start+i];return v;}
+function bitsToHex(bits,start,len){var s="";for(var i=0;i<len;i+=4)s+=bitsToInt(bits,start+i,4).toString(16).toUpperCase();return s;}
+/* CRC-24 remainder of a bit array under CRC_POLY */
+function crcRemainder(bits){
+ var rem=bits.slice();
+ for(var i=0;i+24<rem.length;i++){if(rem[i]){for(var j=0;j<25;j++)rem[i+j]^=(CRC_POLY>>(24-j))&1;}}
+ return bitsToInt(rem,rem.length-24,24);
+}
+function crc24(hex){var b=hexToBits(hex).bits;return crcRemainder(b);}
+function expectedPI(hex){var b=hexToBits(hex).bits.slice(0,88);
+ for(var i=0;i<24;i++)b.push(0);return crcRemainder(b);}
+function verifyCrc(hex){return crc24(hex)===0;}
+var CHARSET="#ABCDEFGHIJKLMNOPQRSTUVWXYZ##### ###############0123456789######";
+function decodeCallsign(meBits){
+ var s="";for(var i=0;i<8;i++)s+=CHARSET[bitsToInt(meBits,8+i*6,6)]||"#";
+ return s.replace(/#+$/,"").trim();
+}
+function decodeAltitude12(code){
+ var q=(code>>4)&1;
+ if(q){var n=((code>>5)<<4)|(code&0xF);return {feet:n*25-1000,q:1,unit:"25 ft"};}
+ return {feet:null,q:0,unit:"Gillham 100 ft 編碼（Q=0，本頁未展開）"};
+}
+function cprNL(lat){
+ if(lat===0)return 59;var a=Math.abs(lat);
+ if(a===87)return 2;if(a>87)return 1;
+ var x=1-(1-Math.cos(Math.PI/30))/(Math.cos(Math.PI/180*a)*Math.cos(Math.PI/180*a));
+ return Math.floor(2*Math.PI/Math.acos(x));
+}
+function mod(a,b){return ((a%b)+b)%b;}
+function normLon(lon){return mod(lon+180,360)-180;}
+/* Globally-unambiguous airborne CPR from an even+odd pair.
+   even/odd: {latCpr,lonCpr} as fractions 0..1 (17-bit / 131072). */
+function cprGlobal(even,odd,mostRecentOdd){
+ var dLatE=360/60,dLatO=360/59;
+ var j=Math.floor(59*even.latCpr-60*odd.latCpr+0.5);
+ var latE=dLatE*(mod(j,60)+even.latCpr),latO=dLatO*(mod(j,59)+odd.latCpr);
+ if(latE>=270)latE-=360;if(latO>=270)latO-=360;
+ if(cprNL(latE)!==cprNL(latO))throw new Error("CPR 配對跨越 NL 邊界，無法全球解碼");
+ var lat=mostRecentOdd?latO:latE,oddFlag=mostRecentOdd?1:0;
+ var ni=Math.max(cprNL(lat)-oddFlag,1),dLon=360/ni;
+ var m=Math.floor(even.lonCpr*(cprNL(lat)-1)-odd.lonCpr*cprNL(lat)+0.5);
+ var lonCpr=mostRecentOdd?odd.lonCpr:even.lonCpr;
+ var lon=dLon*(mod(m,ni)+lonCpr);
+ return {lat:lat,lon:normLon(lon),latEven:latE,latOdd:latO,nl:cprNL(lat),ni:ni};
+}
+/* Locally-unambiguous CPR with a reference position. surface=true uses 90-degree zones. */
+function cprLocal(frame,refLat,refLon,surface){
+ var zone=surface?90:360,dLat=zone/(60-frame.odd);
+ var j=Math.floor(refLat/dLat)+Math.floor(0.5+mod(refLat,dLat)/dLat-frame.latCpr);
+ var lat=dLat*(j+frame.latCpr);
+ var ni=Math.max(cprNL(lat)-frame.odd,1),dLon=zone/ni;
+ var m=Math.floor(refLon/dLon)+Math.floor(0.5+mod(refLon,dLon)/dLon-frame.lonCpr);
+ var lon=dLon*(m+frame.lonCpr);
+ return {lat:lat,lon:normLon(lon),nl:cprNL(lat),ni:ni};
+}
+var TC_NAMES={1:"飛機識別",2:"飛機識別",3:"飛機識別",4:"飛機識別",5:"地面位置",6:"地面位置",7:"地面位置",8:"地面位置",
+ 9:"空中位置（GNSS 高）",10:"空中位置",11:"空中位置",12:"空中位置",13:"空中位置",14:"空中位置",15:"空中位置",
+ 16:"空中位置",17:"空中位置",18:"空中位置",19:"空中速度",20:"空中位置（GNSS 高）",21:"空中位置（GNSS 高）",
+ 22:"空中位置（GNSS 高）",23:"測試訊息",27:"軌跡意圖",28:"飛機狀態",29:"目標狀態",31:"作業狀態"};
+function parseMessage(hex){
+ var h=hexToBits(hex);
+ if(h.bits.length!==112)throw new Error("需要 112-bit（28 hex 字元），收到 "+h.bits.length+" bit");
+ var b=h.bits,me=b.slice(32,88),tc=bitsToInt(me,0,5);
+ var msg={hex:h.hex,df:bitsToInt(b,0,5),ca:bitsToInt(b,5,3),icao:bitsToHex(b,8,24),
+  meHex:bitsToHex(b,32,56),pi:bitsToHex(b,88,24),tc:tc,tcName:TC_NAMES[tc]||"保留/未知",
+  crcValid:verifyCrc(h.hex),crcRemainder:crc24(h.hex),expectedPI:expectedPI(h.hex).toString(16).toUpperCase().padStart(6,"0")};
+ if(tc>=1&&tc<=4){msg.kind="identification";msg.category=bitsToInt(me,5,3);msg.callsign=decodeCallsign(me);}
+ else if(tc>=5&&tc<=8){msg.kind="surface-position";
+  msg.movement=bitsToInt(me,5,7);msg.headingStatus=me[12];
+  msg.heading=me[12]?bitsToInt(me,13,7)*360/128:null;
+  msg.timeFlag=me[20];msg.odd=me[21];
+  msg.latCpr=bitsToInt(me,22,17)/131072;msg.lonCpr=bitsToInt(me,39,17)/131072;
+  msg.groundSpeedKnots=surfaceSpeedKnots(msg.movement);}
+ else if((tc>=9&&tc<=18)||(tc>=20&&tc<=22)){msg.kind="airborne-position";
+  msg.surveillanceStatus=bitsToInt(me,5,2);msg.nicSupplementB=me[7];
+  msg.altitudeCode=bitsToInt(me,8,12);msg.altitude=decodeAltitude12(msg.altitudeCode);
+  msg.timeFlag=me[20];msg.odd=me[21];
+  msg.latCpr=bitsToInt(me,22,17)/131072;msg.lonCpr=bitsToInt(me,39,17)/131072;}
+ else if(tc===19){msg.kind="velocity";msg.subtype=bitsToInt(me,5,3);
+  msg.intentChange=me[8];msg.ifrCapability=me[9];msg.nacV=bitsToInt(me,10,3);
+  if(msg.subtype===1||msg.subtype===2){
+   var mult=msg.subtype===2?4:1;
+   msg.ewSign=me[13];msg.ewRaw=bitsToInt(me,14,10);
+   msg.nsSign=me[24];msg.nsRaw=bitsToInt(me,25,10);
+   msg.vEw=msg.ewRaw===0?null:(msg.ewRaw-1)*mult*(msg.ewSign?-1:1);
+   msg.vNs=msg.nsRaw===0?null:(msg.nsRaw-1)*mult*(msg.nsSign?-1:1);
+   if(msg.vEw!=null&&msg.vNs!=null){
+    msg.groundSpeedKnots=Math.hypot(msg.vEw,msg.vNs);
+    msg.headingDeg=mod(Math.atan2(msg.vEw,msg.vNs)*180/Math.PI,360);}
+  }else if(msg.subtype===3||msg.subtype===4){
+   var m2=msg.subtype===4?4:1;
+   msg.headingStatus=me[13];
+   msg.headingDeg=me[13]?bitsToInt(me,14,10)*360/1024:null;
+   msg.airspeedType=me[24]?"TAS":"IAS";
+   var asRaw=bitsToInt(me,25,10);
+   msg.airspeedKnots=asRaw===0?null:(asRaw-1)*m2;
+  }
+  msg.verticalRateSource=me[35]?"氣壓高度":"GNSS 高度";
+  var vrRaw=bitsToInt(me,37,9);
+  msg.verticalRateFpm=vrRaw===0?null:(vrRaw-1)*64*(me[36]?-1:1);
+  var difRaw=bitsToInt(me,49,7);
+  msg.geoMinusBaroFt=difRaw===0?null:(difRaw-1)*25*(me[48]?-1:1);
+ }
+ else msg.kind="other";
+ return msg;
+}
+function surfaceSpeedKnots(mv){
+ if(mv===0)return null;if(mv===1)return 0;
+ if(mv<=8)return (mv-1)*0.125;if(mv<=12)return 1+(mv-9)*0.25;
+ if(mv<=38)return 2+(mv-13)*0.5;if(mv<=93)return 15+(mv-39);
+ if(mv<=108)return 70+(mv-94)*2;if(mv<=123)return 100+(mv-109)*5;
+ if(mv===124)return 175;return null; /* >175 kt / reserved */
+}
+function extractHexMessages(text){
+ var out=[];
+ String(text).split(/[\n\r]+/).forEach(function(line){
+  var m=line.toUpperCase().match(/[0-9A-F]{28}/g);
+  if(m)m.forEach(function(x){out.push(x);});
+  else if(line.trim())out.push(line.trim());
+ });
+ return out;
+}
+function decodeAll(text,refLat,refLon){
+ var hexes=extractHexMessages(text),results=[];
+ hexes.forEach(function(hex){
+  try{results.push({ok:true,msg:parseMessage(hex)});}
+  catch(e){results.push({ok:false,hex:hex,error:e.message});}});
+ /* pair even/odd airborne positions per ICAO; most recent = last in input */
+ var pairs=[],byIcao={};
+ results.forEach(function(r,i){if(r.ok&&r.msg.kind==="airborne-position"){
+  byIcao[r.msg.icao]=byIcao[r.msg.icao]||{};byIcao[r.msg.icao][r.msg.odd?"odd":"even"]={msg:r.msg,index:i};}});
+ Object.keys(byIcao).forEach(function(icao){var p=byIcao[icao];
+  if(p.even&&p.odd){var mostRecentOdd=p.odd.index>p.even.index;
+   try{var pos=cprGlobal(p.even.msg,p.odd.msg,mostRecentOdd);
+    pos.icao=icao;pos.mostRecentOdd=mostRecentOdd;pos.method="even/odd 全球 CPR 配對";
+    pos.altitudeFt=(mostRecentOdd?p.odd.msg:p.even.msg).altitude.feet;pairs.push(pos);}
+   catch(e){pairs.push({icao:icao,error:e.message});}}});
+ /* local decode for unpaired / surface frames when a reference is given */
+ var locals=[];
+ if(isFinite(refLat)&&isFinite(refLon))results.forEach(function(r){
+  if(r.ok&&(r.msg.kind==="airborne-position"||r.msg.kind==="surface-position")){
+   var pos=cprLocal(r.msg,refLat,refLon,r.msg.kind==="surface-position");
+   pos.icao=r.msg.icao;pos.odd=r.msg.odd;pos.method="單幀 CPR（參考位置）";
+   pos.altitudeFt=r.msg.altitude?r.msg.altitude.feet:null;locals.push(pos);}});
+ return {results:results,pairs:pairs,locals:locals};
+}
+/* ---------- UI ---------- */
+function $(id){return document.getElementById(id);}
+function fmt(x,d){return x==null||!isFinite(x)?"—":x.toFixed(d==null?2:d);}
+function describe(m){
+ if(m.kind==="identification")return "呼號 <b>"+m.callsign+"</b>（類別 "+m.category+"）";
+ if(m.kind==="airborne-position")return (m.odd?"Odd":"Even")+" 幀 · 高度 "+
+  (m.altitude.feet==null?m.altitude.unit:fmt(m.altitude.feet,0)+" ft")+
+  " · CPR lat="+fmt(m.latCpr,6)+" lon="+fmt(m.lonCpr,6)+" · 監視狀態 "+m.surveillanceStatus;
+ if(m.kind==="surface-position")return (m.odd?"Odd":"Even")+" 地面幀 · 地速 "+
+  (m.groundSpeedKnots==null?"—":fmt(m.groundSpeedKnots,2)+" kt")+" · 航向 "+fmt(m.heading,1)+"°"+
+  " · CPR lat="+fmt(m.latCpr,6)+" lon="+fmt(m.lonCpr,6);
+ if(m.kind==="velocity"){
+  if(m.subtype<=2)return "地速 "+fmt(m.groundSpeedKnots,1)+" kt · 航跡 "+fmt(m.headingDeg,1)+
+   "°（vEW="+fmt(m.vEw,0)+", vNS="+fmt(m.vNs,0)+" kt）· 垂直率 "+fmt(m.verticalRateFpm,0)+" fpm（"+m.verticalRateSource+"）";
+  return m.airspeedType+" "+fmt(m.airspeedKnots,0)+" kt · 航向 "+fmt(m.headingDeg,1)+"° · 垂直率 "+fmt(m.verticalRateFpm,0)+" fpm";}
+ return "TC="+m.tc+"（"+m.tcName+"）ME="+m.meHex;
+}
+var lastDecode=null;
+function render(){
+ var refLat=parseFloat($("refLat").value),refLon=parseFloat($("refLon").value);
+ var out=decodeAll($("input").value,refLat,refLon);lastDecode=out;
+ $("rows").innerHTML=out.results.length?out.results.map(function(r,i){
+  if(!r.ok)return "<tr><td>"+(i+1)+'</td><td class="mono">'+r.hex+'</td><td colspan="3" class="bad">✗ '+r.error+"</td></tr>";
+  var m=r.msg;
+  return "<tr><td>"+(i+1)+'</td><td class="mono">'+m.hex+"</td><td>DF"+m.df+" · ICAO "+m.icao+"<br>TC"+m.tc+" "+m.tcName+"</td>"+
+   '<td class="'+(m.crcValid?"ok":"bad")+'">'+(m.crcValid?"✓ 有效":"✗ 無效")+"<br><span class=\"mono\">PI "+m.pi+"<br>預期 "+m.expectedPI+"</span></td>"+
+   "<td>"+describe(m)+"</td></tr>";}).join("")
+  :'<tr><td colspan="5" class="note">尚無訊息，請貼上 28 字元 hex 或載入範例。</td></tr>';
+ var pos=out.pairs.filter(function(p){return !p.error;})[0]||out.locals[0];
+ if(pos){
+  $("posSummary").textContent=fmt(Math.abs(pos.lat),6)+"° "+(pos.lat>=0?"N":"S")+", "+
+   fmt(Math.abs(pos.lon),6)+"° "+(pos.lon>=0?"E":"W")+
+   (pos.altitudeFt!=null?" · "+fmt(pos.altitudeFt,0)+" ft":"");
+  $("posDetail").textContent="ICAO "+pos.icao+" · "+pos.method+" · NL="+pos.nl+
+   (pos.mostRecentOdd!=null?" · 以 "+(pos.mostRecentOdd?"odd":"even")+" 幀為最新":"");
+ }else{$("posSummary").textContent="—";
+  $("posDetail").textContent=out.pairs[0]&&out.pairs[0].error?out.pairs[0].error:"需要 even+odd 配對，或提供參考位置做單幀 CPR。";}
+ var first=out.results.filter(function(r){return r.ok;})[0];
+ if(first){var b=hexToBits(first.msg.hex).bits,s=b.join("");
+  $("bits").innerHTML="DF <b>"+s.slice(0,5)+"</b> CA <b>"+s.slice(5,8)+"</b> ICAO <b>"+s.slice(8,32)+
+   "</b><br>ME <b>"+s.slice(32,88)+"</b><br>PI <b>"+s.slice(88)+"</b>";}
+ else $("bits").textContent="—";
+ draw(out);
+}
+function draw(out){
+ var cv=$("chart");if(!cv)return;var ctx=null;try{ctx=cv.getContext&&cv.getContext("2d");}catch(e){ctx=null;}
+ if(!ctx)return;
+ var W=cv.width,H=cv.height,pts=out.pairs.filter(function(p){return !p.error;}).concat(out.locals);
+ var refLat=parseFloat($("refLat").value),refLon=parseFloat($("refLon").value);
+ var cLat=pts.length?pts[0].lat:(isFinite(refLat)?refLat:0),cLon=pts.length?pts[0].lon:(isFinite(refLon)?refLon:0);
+ var span=4,X=function(lon){return W/2+(lon-cLon)/span*(W-60);},Y=function(lat){return H/2-(lat-cLat)/span*(H-60);};
+ ctx.clearRect(0,0,W,H);ctx.font="12px system-ui";ctx.strokeStyle="#1c2c4e";ctx.fillStyle="#9aa9cc";
+ for(var d=-2;d<=2;d++){ctx.beginPath();ctx.moveTo(X(cLon+d),0);ctx.lineTo(X(cLon+d),H);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(0,Y(cLat+d));ctx.lineTo(W,Y(cLat+d));ctx.stroke();
+  ctx.textAlign="center";ctx.fillText(fmt(cLon+d,1)+"°",X(cLon+d),H-8);
+  ctx.textAlign="left";ctx.fillText(fmt(cLat+d,1)+"°",6,Y(cLat+d)-4);}
+ if(isFinite(refLat)&&isFinite(refLon)){ctx.strokeStyle="#9aa9cc";ctx.beginPath();
+  ctx.arc(X(refLon),Y(refLat),6,0,7);ctx.stroke();ctx.fillText("參考點",X(refLon)+9,Y(refLat));}
+ pts.forEach(function(p,i){ctx.beginPath();ctx.arc(X(p.lon),Y(p.lat),7,0,7);
+  ctx.fillStyle=i===0?"#ffb454":"#4cc9f0";ctx.fill();ctx.strokeStyle="#fff";ctx.stroke();
+  ctx.fillStyle="#e9eefc";ctx.textAlign="left";
+  ctx.fillText(p.icao+" "+fmt(p.lat,4)+", "+fmt(p.lon,4),X(p.lon)+11,Y(p.lat)+4);});
+ if(!pts.length){ctx.fillStyle="#9aa9cc";ctx.textAlign="center";ctx.fillText("尚無可繪製的位置",W/2,H/2);}
+}
+function setInput(lines){$("input").value=lines.join("\n");render();}
+function init(){
+ $("btnDecode").addEventListener("click",render);
+ $("input").addEventListener("input",render);
+ $("refLat").addEventListener("input",render);$("refLon").addEventListener("input",render);
+ $("btnSamplePair").addEventListener("click",function(){setInput([SAMPLES.even,SAMPLES.odd]);});
+ $("btnSampleAll").addEventListener("click",function(){setInput([SAMPLES.even,SAMPLES.odd,SAMPLES.callsign,SAMPLES.velocity]);});
+ $("btnClear").addEventListener("click",function(){setInput([]);});
+ setInput([SAMPLES.even,SAMPLES.odd,SAMPLES.callsign,SAMPLES.velocity]);
+}
+window.__app={SAMPLES:SAMPLES,CRC_POLY:CRC_POLY,hexToBits:hexToBits,bitsToInt:bitsToInt,
+ crcRemainder:crcRemainder,crc24:crc24,expectedPI:expectedPI,verifyCrc:verifyCrc,
+ decodeCallsign:decodeCallsign,decodeAltitude12:decodeAltitude12,cprNL:cprNL,
+ cprGlobal:cprGlobal,cprLocal:cprLocal,parseMessage:parseMessage,
+ surfaceSpeedKnots:surfaceSpeedKnots,extractHexMessages:extractHexMessages,
+ decodeAll:decodeAll,render:render,getLastDecode:function(){return lastDecode;}};
+init(); /* script is at end of body: DOM above is parsed */
+</script>
+</body>
+</html>
